@@ -6,7 +6,7 @@ transaction IDs, lineage stamps, and audit columns. Idempotent via primary key.
 
 import pandas as pd
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 import psycopg2
 from psycopg2.extras import execute_batch
@@ -45,7 +45,7 @@ def load_paysim_to_bronze(
         dict with keys: rows_loaded, duration_seconds, errors
     """
     logger.info(f"Starting PaySim ingestion from {csv_path}")
-    start_time = datetime.utcnow()
+    start_time = datetime.now(timezone.utc)
     
     # Load the CSV.
     df = pd.read_csv(csv_path)
@@ -58,7 +58,7 @@ def load_paysim_to_bronze(
     df["run_id"] = run_id
     df["source_system_id"] = source_system_id
     df["source_file"] = source_file_name
-    df["ingested_at"] = datetime.utcnow().isoformat()
+    df["ingested_at"] = datetime.now(timezone.utc).isoformat()
     
     # Map PaySim column names to bronze schema (preserve exact casing).
     # PaySim: step, type, amount, nameOrig, oldbalanceOrg, newbalanceOrig,
@@ -95,6 +95,8 @@ def load_paysim_to_bronze(
     try:
         conn = psycopg2.connect(db_connection_string)
         cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM bronze.raw_transaction")
+        rows_before = cursor.fetchone()[0]
         
         insert_sql = """
             INSERT INTO bronze.raw_transaction (
@@ -117,13 +119,15 @@ def load_paysim_to_bronze(
         execute_batch(cursor, insert_sql, records, page_size=1000)
         conn.commit()
         
-        rows_affected = cursor.rowcount
+        cursor.execute("SELECT COUNT(*) FROM bronze.raw_transaction")
+        rows_after = cursor.fetchone()[0]
+        rows_affected = rows_after - rows_before
         logger.info(f"Inserted {rows_affected:,} rows into bronze.raw_transaction")
         
         cursor.close()
         conn.close()
         
-        duration = (datetime.utcnow() - start_time).total_seconds()
+        duration = (datetime.now(timezone.utc) - start_time).total_seconds()
         
         return {
             "rows_loaded": rows_affected,
@@ -135,7 +139,7 @@ def load_paysim_to_bronze(
         logger.error(f"Error during ingestion: {e}")
         return {
             "rows_loaded": 0,
-            "duration_seconds": (datetime.utcnow() - start_time).total_seconds(),
+            "duration_seconds": (datetime.now(timezone.utc) - start_time).total_seconds(),
             "errors": str(e),
         }
 
