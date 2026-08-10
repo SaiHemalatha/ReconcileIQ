@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Environment / secrets
+.env
+*.env
+
+# Raw data (never commit — see data/README.md)
+data/*
+!data/README.md
+
+# OS / editor
+.DS_Store
+.vscode/
+.ipynb_checkpoints/

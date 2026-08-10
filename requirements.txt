@@ -1,0 +1,9 @@
+numpy==2.5.1
+pandas==3.0.5
+psycopg2-binary==2.9.12
+python-dateutil==2.9.0.post0
+python-dotenv==1.2.2
+PyYAML==6.0.3
+six==1.17.0
+SQLAlchemy==2.0.51
+typing_extensions==4.16.0
