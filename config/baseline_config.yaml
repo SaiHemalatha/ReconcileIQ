@@ -1,0 +1,45 @@
+# ReconcileIQ Baseline Settlement Configuration
+# This defines how settlements are generated from the PaySim transaction source.
+# Version: 1.0
+# Immutable: once a settlement_baseline is generated with this config, reruns use
+# the same settings to ensure reproducibility. Changing these rules requires
+# a new config version and a deliberate rebuild.
+
+version: "1.0"
+created_at: "2024-01-01T00:00:00Z"
+
+# Step → calendar mapping (Decision 2)
+transaction_anchor_date: "2024-01-01"  # step=1 maps to this date, UTC
+transaction_anchor_hour: 0
+
+# Settlement eligibility (Decision 1)
+eligible_transaction_types:
+  - PAYMENT
+  - TRANSFER
+  - CASH_OUT
+  - DEBIT
+
+# Settlement timing & delay (Decision 3)
+settlement_delay_min_hours: 1
+settlement_delay_max_hours: 18
+delay_seed_offset: 0  # combined with run config seed for determinism
+
+# SLA definition (Decision 3)
+settlement_sla_hours: 24
+
+# Batch logic (Decision 5)
+batch_by_settlement_date: true  # not transaction_date
+batch_status_baseline: "SETTLED"
+
+# Amount & currency (Decision 6)
+settlement_currency: "USD"
+zero_amount_passthrough: true  # preserve zero-amount source transactions as-is
+
+# Settlement ID generation (Decision 7)
+settlement_id_format: "STL-{source_row_suffix}"  # e.g., STL-00001234
+
+# Orphan settlement ID namespace (to be finalized in Phase 9)
+orphan_id_namespace: "RESERVED_PHASE_9"  # do not generate during Phase 8
+
+# Note: PENDING/FAILED scenario rates are configurable and set during
+# Phase 9 anomaly-design; baseline never contains PENDING/FAILED, only SETTLED.
