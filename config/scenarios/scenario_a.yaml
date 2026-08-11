@@ -1,0 +1,316 @@
+# =============================================================================
+# ReconcileIQ — Phase 9 Anomaly Injection
+# Scenario A: Primary mixed reconciliation benchmark
+# config/scenarios/scenario_a.yaml
+#
+# SCENARIO configuration only. Baseline business rules (SLA, currency,
+# settlement eligibility, settlement-ID mapping) are OWNED by
+# baseline_config.yaml and loaded from it at runtime. Scenario A must not
+# become a second source of truth for those values.
+#
+# IMPLEMENTATION NOTE (monetary arithmetic):
+# All monetary and tolerance arithmetic (amounts, deltas, tolerance
+# comparisons) MUST use Python Decimal / PostgreSQL NUMERIC semantics.
+# Do NOT use binary floating-point for any amount or tolerance computation.
+# =============================================================================
+
+scenario:
+  id: scenario_a
+  name: "Scenario A — Primary Mixed Reconciliation Benchmark"
+  version: 1
+  company: NorthPay
+  description: >
+    Deterministic, disjoint mixed anomaly benchmark injected into working feeds
+    over a fixed transaction-date window. Excludes BATCH_FAILURE (isolated to
+    Scenario B) to avoid distorting the mixed benchmark.
+
+# -----------------------------------------------------------------------------
+# Baseline linkage — REFERENCE ONLY.
+# SLA, currency, and eligibility are LOADED from baseline_config.yaml at runtime.
+# The injector/orchestrator resolves the baseline config hash/version at runtime
+# and captures them in the effective immutable config snapshot / execution audit
+# metadata — NOT here. Static source config describes inputs, not runtime outputs.
+#
+# For orientation only (authoritative in baseline_config.yaml, not here):
+#   settlement_sla_hours: 24
+#   currency: USD
+#   settlement_eligible_types: [PAYMENT, TRANSFER, CASH_OUT, DEBIT]
+#   non_settling_types: [CASH_IN]
+#   settlement_id_mapping: TXN-<n> -> STL-<n>
+# -----------------------------------------------------------------------------
+baseline_reference:
+  config_path: config/baseline_config.yaml
+
+# -----------------------------------------------------------------------------
+# Determinism
+# -----------------------------------------------------------------------------
+determinism:
+  # effective_seed participates in BOTH the ranking hash and business_case_id.
+  effective_seed: 42
+  ranking_expression: "md5(stable_identity || ':' || effective_seed || ':' || anomaly_type), stable_identity"
+  stable_identity:
+    existing_case_pools: originating_transaction_id
+    synthetic_pools: deterministic slot ordinal assigned under the same hash ordering
+  # Authoritative planning order (locked):
+  #   pristine working copy -> derive candidate pools -> rank/select/reserve
+  #   -> freeze complete plan -> apply defects -> write ground truth (single COMMIT)
+
+# -----------------------------------------------------------------------------
+# Scope (transaction-date anchored, inclusive)
+# -----------------------------------------------------------------------------
+scope:
+  anchor: transaction_date           # UTC
+  start_date: "2024-01-01"           # inclusive
+  end_date:   "2024-01-02"           # inclusive
+  # Settlement follows its originating transaction into scope even if its
+  # settlement_date spills past end_date (locked working-scope rule).
+
+  # Pre-flight guard: materialized working copy MUST match exactly before any
+  # defect is applied, else fail (roll back) the scenario build.
+  expected_population:
+    all_transaction_rows: 1029493
+    settlement_eligible_transactions: 805760
+    cash_in_controls: 223733
+    linked_baseline_settlements: 805760
+
+# -----------------------------------------------------------------------------
+# Forward assumptions — explicitly NOT owned by Scenario A.
+# When the reconciliation engine is built, injector + reconciliation MUST
+# consume one shared value, not diverge silently.
+# Tolerance arithmetic uses Decimal / NUMERIC (see top-of-file implementation note).
+# -----------------------------------------------------------------------------
+reconciliation_assumptions:
+  # TEMPORARY forward assumption only. NOT the authoritative reconciliation
+  # tolerance. Shared with the reconciliation engine later.
+  amount_tolerance_assumed: 0.01
+
+# -----------------------------------------------------------------------------
+# Synthetic namespaces — reserved, non-colliding bands (start + end boundaries)
+# -----------------------------------------------------------------------------
+synthetic_namespaces:
+  orphan_settlement_ids:            { prefix: "STL-",    start: 90000001, end: 91999999 }
+  invalid_reference_settlement_ids: { prefix: "STL-",    start: 92000001, end: 93999999 }
+  orphan_txn_refs:                  { prefix: "TXN-",    start: 95000001, end: 99999999 }
+  invalid_reference_malformed_refs: { prefix: "INVREF-", start: 1, end: 999999, format: "INVREF-%06d" }
+  orphan_logical_anchors:           { prefix: "ORPHAN-", start: 1, end: 999999, format: "ORPHAN-%06d" }
+
+# -----------------------------------------------------------------------------
+# Synthetic-row health — deterministic HEALTHY TEMPLATE.
+# For each synthetic row, deterministically select a healthy settlement from the
+# pristine working population (under the same hash ordering) and COPY:
+#   original_amount, settled_amount, settlement_datetime, settlement_date,
+#   settlement_batch_id, settlement_currency, processing_timestamp, SETTLED status
+# Then replace ONLY:
+#   settlement_id -> reserved synthetic ID (from the appropriate band)
+#   transaction_id -> ORPHAN txn ref (valid-but-nonexistent) or INVREF (malformed)
+# The transaction reference is thus provably the only injected defect; no
+# invented amount/date ranges, no accidental outliers. ORPHAN/INVALID_REFERENCE
+# rows may legitimately share an existing healthy batch copied from the template.
+# -----------------------------------------------------------------------------
+synthetic_row_template:
+  source_pool: pristine_working_healthy_settlements
+  selection: deterministic_under_ranking_hash
+  copy_fields:
+    - original_amount
+    - settled_amount
+    - settlement_datetime
+    - settlement_date
+    - settlement_batch_id
+    - settlement_currency
+    - processing_timestamp
+    - settlement_status   # SETTLED
+  replace_fields:
+    settlement_id: "reserved synthetic ID (per anomaly band)"
+    transaction_id: "ORPHAN txn ref or INVREF malformed ref (per anomaly)"
+
+# -----------------------------------------------------------------------------
+# Anomaly suite — fixed assignment order; disjoint at reconciliation-case level
+# (disjointness key = originating transaction_id).
+# BATCH_FAILURE is intentionally ABSENT (Scenario B only).
+# Existing-case pools draw from settlement-eligible transactions that have a
+# linked baseline settlement (denominator 805,760).
+# -----------------------------------------------------------------------------
+anomalies:
+
+  - type: DUPLICATE_TRANSACTION
+    order: 1
+    count: 1000
+    consumes_transaction_claim: true
+    candidate_pool: settlement_eligible_with_linked_settlement
+    case_anchor: originating_transaction_id
+    effect: >
+      Insert an additional physical transaction row in transaction_working that
+      duplicates the claimed transaction's business identity.
+    record_ref: one working txn_row_id (TEXT) per physical participant
+
+  - type: DUPLICATE_SETTLEMENT
+    order: 2
+    count: 1000
+    consumes_transaction_claim: true
+    candidate_pool: settlement_eligible_with_linked_settlement
+    case_anchor: originating_transaction_id
+    effect: >
+      Insert an additional physical settlement row in settlement_working that
+      duplicates the claimed case's linked settlement.
+    record_ref: one working stl_row_id (TEXT) per physical participant
+
+  - type: AMOUNT_MISMATCH
+    order: 3
+    count: 1000
+    consumes_transaction_claim: true
+    candidate_pool: settlement_eligible_with_linked_settlement
+    case_anchor: originating_transaction_id
+    exclude_zero_amount: true
+    # Single-direction (additive) so a small amount cannot go negative and
+    # create a second DQ defect. Only settled_amount changes.
+    #   delta = max(perturbation_pct * original_amount, min_abs_delta)
+    #   settled_amount = original_amount + delta
+    # All arithmetic in Decimal / NUMERIC (see top-of-file implementation note).
+    direction: additive_only
+    perturbation_pct: 0.05
+    min_abs_delta: 1.00              # MUST exceed amount_tolerance_assumed
+    mutated_field: settled_amount
+    record_ref: working stl_row_id (TEXT)
+
+  - type: LATE_SETTLEMENT
+    order: 4
+    count: 1000
+    consumes_transaction_claim: true
+    candidate_pool: settlement_eligible_with_linked_settlement
+    case_anchor: originating_transaction_id
+    # Settlement occurs but past SLA. Age derived relative to configured
+    # settlement_sla_hours (loaded from baseline; not hardcoded).
+    min_hours_past_sla: 1
+    max_hours_past_sla: 72
+    settlement_status: SETTLED
+    effect: >
+      settlement_datetime  = transaction_datetime + settlement_sla_hours
+                             + deterministic_offset (offset in [min,max] past SLA)
+      settlement_date      = UTC(settlement_datetime)
+      processing_timestamp = settlement_datetime
+      settlement_batch_id  = preserved (original)
+      amount               = unchanged
+    record_ref: working stl_row_id (TEXT)
+
+  - type: SETTLEMENT_FAILED
+    order: 5
+    count: 1000
+    consumes_transaction_claim: true
+    candidate_pool: settlement_eligible_with_linked_settlement
+    case_anchor: originating_transaction_id
+    # Must read as FAILED/OTHER_EXCEPTION, never as LATE. processing_timestamp
+    # keeps the pre-injection healthy settlement_datetime (1-18h, within SLA).
+    settlement_status: FAILED
+    settlement_datetime: null
+    settlement_date: null
+    processing_timestamp: "= pre_injection_healthy_settlement_datetime"
+    preserve_settlement_batch_id: true
+    record_ref: working stl_row_id (TEXT)
+
+  - type: PENDING_BEYOND_SLA
+    order: 6
+    count: 1000
+    consumes_transaction_claim: true
+    candidate_pool: settlement_eligible_with_linked_settlement
+    case_anchor: originating_transaction_id
+    # Non-final state. processing_timestamp is the observation time; reconciliation
+    # later evaluates (processing_timestamp - transaction_datetime) against SLA.
+    # No separate global evaluation_as_of is used.
+    min_hours_past_sla: 1
+    max_hours_past_sla: 72
+    settlement_status: PENDING
+    effect: >
+      settlement_datetime  = NULL
+      settlement_date      = NULL
+      processing_timestamp = transaction_datetime + settlement_sla_hours
+                             + deterministic_offset (offset in [min,max] past SLA)
+      settlement_batch_id  = preserved (original)
+    record_ref: working stl_row_id (TEXT)   # the pending working settlement
+
+  - type: MISSING_SETTLEMENT
+    order: 7
+    count: 1000
+    consumes_transaction_claim: true
+    candidate_pool: settlement_eligible_with_linked_settlement
+    case_anchor: originating_transaction_id
+    effect: >
+      Remove the claimed case's linked settlement from settlement_working. The
+      settlement-eligible transaction remains -> reconciliation flags
+      MISSING_SETTLEMENT.
+    record_ref: removed baseline settlement_id
+
+  - type: INVALID_REFERENCE
+    order: 8
+    count: 500
+    consumes_transaction_claim: false      # synthetic; no existing case claimed
+    synthetic: true
+    # ADDITIONAL healthy settlement (from synthetic_row_template) carrying a
+    # structurally malformed transaction reference, so it does NOT create a
+    # MISSING_SETTLEMENT.
+    settlement_id_band: invalid_reference_settlement_ids
+    reference_band: invalid_reference_malformed_refs
+    case_anchor: malformed_ref              # e.g. INVREF-000001 (stable logical)
+    record_ref: working stl_row_id (TEXT)
+
+  - type: ORPHAN_SETTLEMENT
+    order: 9
+    count: 500
+    consumes_transaction_claim: false      # synthetic; no existing case claimed
+    synthetic: true
+    # Healthy settlement (from synthetic_row_template) referencing a
+    # valid-but-globally-nonexistent txn ref.
+    settlement_id_band: orphan_settlement_ids
+    txn_ref_band: orphan_txn_refs
+    case_anchor: orphan_logical_anchor      # e.g. ORPHAN-000001 (stable logical)
+    record_ref: working stl_row_id (TEXT)
+
+# -----------------------------------------------------------------------------
+# Controls / negatives (NOT written into positive ground truth)
+# -----------------------------------------------------------------------------
+controls:
+  cash_in_no_settlement: expected          # 223,733 CASH_IN rows, no settlement
+  pending_within_sla: negative_control     # not a positive GT event
+  source_native_paysim_issues: not_injected  # e.g. 16 zero-amount rows; never
+                                             # scored as FP merely for being
+                                             # absent from the register
+
+# -----------------------------------------------------------------------------
+# Expected totals (guard)
+# -----------------------------------------------------------------------------
+totals:
+  positive_ground_truth_events: 8000
+  existing_case_claims: 7000               # 7 types x 1000, disjoint
+  synthetic_events: 1000                   # 500 + 500
+
+# -----------------------------------------------------------------------------
+# Runtime guards — fail the scenario build (roll back) if any fail
+# -----------------------------------------------------------------------------
+guards:
+  - reserved synthetic bands do not collide with any complete baseline ID
+  - orphan_txn_refs do not exist anywhere in the complete transaction baseline
+  - each requested synthetic count fits within its band capacity
+  - generated synthetic settlement IDs are unique within the run
+  - fail (do not wrap/reuse) if a band is exhausted
+  - materialized working population equals scope.expected_population exactly
+  - sum of consumes_transaction_claim counts == totals.existing_case_claims
+  - disjointness holds at originating transaction_id across all existing-case claims
+  - min_abs_delta > reconciliation_assumptions.amount_tolerance_assumed
+  - synthetic_row_template source rows are healthy SETTLED settlements in pristine working population
+
+# -----------------------------------------------------------------------------
+# Ground-truth identity contract (documentation of locked contract)
+# -----------------------------------------------------------------------------
+ground_truth_identity:
+  business_case_id_format: "GT1|<ANOMALY_TYPE>|<CASE_ANCHOR>|<EFFECTIVE_SEED>"
+  run_id_concatenated: false               # evaluation identity = (run_id, business_case_id)
+  record_ref_contract:
+    baseline_transaction: transaction_id
+    baseline_settlement: settlement_id
+    working_transaction: "txn_row_id (TEXT)"
+    working_settlement: "stl_row_id (TEXT)"
+    removed_missing_settlement: "baseline settlement_id"
+    duplicate_or_multi_participant: "one working ref per physical participant"
+  note: >
+    Injector records only what was injected, never the expected reconciliation
+    status. Physical working refs may change on same-run rebuild; the logical
+    business_case_id is stable.
