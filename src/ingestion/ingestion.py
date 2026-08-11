@@ -49,7 +49,8 @@ def load_paysim_to_bronze(
     
     # Load the CSV.
     df = pd.read_csv(csv_path)
-    logger.info(f"Loaded {len(df):,} rows from CSV")
+    source_rows_read = len(df)   # source population, for stage rows_in
+    logger.info(f"Loaded {source_rows_read:,} rows from CSV")
     
     # Add lineage columns.
     # source_row_num is 1-based (row index + 1, since CSV is 0-indexed after header).
@@ -131,6 +132,7 @@ def load_paysim_to_bronze(
         
         return {
             "rows_loaded": rows_affected,
+            "source_rows_read": source_rows_read,
             "duration_seconds": duration,
             "errors": None,
         }
