@@ -77,22 +77,26 @@ def load_settlement_params(config_path):
     }
 
 
-def generate_baseline_settlements(db_connection_string, config_path, run_id):
+def generate_baseline_settlements(db_connection_string, config_path, execution_run_id):
     """
     Generate baseline batches + settlements for the eligible transactions.
 
     Args:
         db_connection_string: PostgreSQL connection string.
         config_path: Path to baseline_config.yaml.
-        run_id: creation-lineage run_id stamped on new baseline rows, and the
-                transaction_baseline run whose eligible rows are settled.
+        execution_run_id: the CURRENT pipeline execution. Stamped as creation
+            lineage on newly inserted batch/settlement rows and used for run/stage
+            logging. NOT used to filter the source (all eligible baseline txns read).
 
     Returns:
         dict: batches_inserted, settlements_inserted, duration_seconds, errors
     """
     start_time = datetime.now(timezone.utc)
     params = load_settlement_params(config_path)
-    params["run_id"] = run_id
+    # execution_run_id stamps creation lineage on NEW batch/settlement rows
+    # (via %(run_id)s in the INSERTs) and feeds run/stage logging. It MUST NOT
+    # filter the source population (both stages read all eligible baseline txns).
+    params["run_id"] = execution_run_id
 
     # ---- STAGE 1: parent batches (one per distinct settlement_date) ----
     # elig computes each eligible transaction's settlement_datetime via the
@@ -104,9 +108,10 @@ def generate_baseline_settlements(db_connection_string, config_path, run_id):
             SELECT
                 transaction_id,
                 (transaction_datetime + {DELAY_EXPR}) AS settlement_datetime
+            -- Source = ALL settlement-eligible baseline txns. No execution_run_id
+            -- filter: existing baseline rows keep their original creation run_id.
             FROM silver.transaction_baseline
             WHERE txn_type = ANY(%(eligible_types)s)
-              AND run_id = %(run_id)s
         ),
         calc AS (
             SELECT (settlement_datetime AT TIME ZONE 'UTC')::date AS settlement_date
@@ -137,9 +142,10 @@ SELECT count(*) FROM ins;
                 transaction_id,
                 amount,
                 (transaction_datetime + {DELAY_EXPR}) AS settlement_datetime
+            -- Same full eligible population as the batch stage (no run filter),
+            -- so settlement_date + batch id derived here match Stage 1 exactly.
             FROM silver.transaction_baseline
             WHERE txn_type = ANY(%(eligible_types)s)
-              AND run_id = %(run_id)s
         ),
         calc AS (
             SELECT
@@ -214,6 +220,6 @@ if __name__ == "__main__":
     result = generate_baseline_settlements(
         db_connection_string="dbname=reconcileiq user=hema",
         config_path="config/baseline_config.yaml",
-        run_id=1,
+        execution_run_id=1,
     )
     print(result)

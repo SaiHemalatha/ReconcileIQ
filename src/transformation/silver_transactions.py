@@ -3,8 +3,10 @@ ReconcileIQ Silver Transaction Baseline Transformation
 Standardizes bronze.raw_transaction into the clean, immutable
 silver.transaction_baseline using a single set-based INSERT ... SELECT.
 
-The `bronze_run_id` argument identifies the Bronze/source pipeline run whose
-raw rows are being transformed (i.e. which ingestion load to promote to Silver).
+The `execution_run_id` argument identifies the CURRENT pipeline execution. It is
+stamped as creation lineage on newly inserted rows and used for run/stage logging;
+it does NOT select the source (the complete bronze.raw_transaction population is read,
+so an idempotent rerun under a new execution still sees rows created by an earlier one).
 
 Phase 7 rules applied here:
   - Decision 2: transaction_datetime = anchor + (step - 1) hours, UTC.
@@ -46,7 +48,7 @@ def build_utc_anchor(config):
 def transform_transactions_to_silver(
     db_connection_string,
     config_path,
-    bronze_run_id,
+    execution_run_id,
 ):
     """
     Promote bronze.raw_transaction -> silver.transaction_baseline (set-based).
@@ -54,7 +56,9 @@ def transform_transactions_to_silver(
     Args:
         db_connection_string: PostgreSQL connection string.
         config_path: Path to baseline_config.yaml (source of anchor + currency).
-        bronze_run_id: The run_id of the Bronze rows to transform.
+        execution_run_id: The CURRENT pipeline execution id. Stamped as creation
+            lineage on newly inserted Silver rows and used for run/stage logging.
+            NOT used to filter the Bronze source (the full population is read).
 
     Returns:
         dict with keys: rows_inserted, duration_seconds, errors
@@ -102,19 +106,24 @@ def transform_transactions_to_silver(
                 "oldbalanceDest" AS old_balance_dest,
                 "newbalanceDest" AS new_balance_dest,
                 ("nameDest" LIKE 'M%%') AS is_merchant_dest,
-                %(run_id)s AS run_id
+                %(run_id)s AS run_id   -- creation lineage = current execution
+            -- Source = the COMPLETE raw landing. Do NOT filter by execution_run_id:
+            -- existing rows keep their original creation run_id, so a rerun under a
+            -- new execution must still see them. Idempotency is handled by ON CONFLICT.
             FROM bronze.raw_transaction
-            WHERE run_id = %(run_id)s
             ON CONFLICT (transaction_id) DO NOTHING
             RETURNING 1
         )
         SELECT count(*) AS rows_inserted FROM inserted;
     """
 
+    # execution_run_id is used ONLY to stamp creation lineage on newly inserted
+    # rows (via %(run_id)s in the INSERT) and for pipeline_run/stage logging.
+    # It MUST NOT appear in any source WHERE clause.
     params = {
         "anchor": anchor_utc,       # tz-aware datetime -> bound as timestamptz
         "currency": currency,
-        "run_id": bronze_run_id,
+        "run_id": execution_run_id,
     }
 
     try:
@@ -146,6 +155,6 @@ if __name__ == "__main__":
     result = transform_transactions_to_silver(
         db_connection_string="dbname=reconcileiq user=hema",
         config_path="config/baseline_config.yaml",
-        bronze_run_id=1,
+        execution_run_id=1,
     )
     print(result)
