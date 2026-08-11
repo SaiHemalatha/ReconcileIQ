@@ -3,10 +3,12 @@
 -- Settlement batch metadata (relocated here; created during settlement generation).
 -- Metadata only — counts/amounts are computed from settlement_working, not stored.
 CREATE TABLE IF NOT EXISTS silver.settlement_batch (
-    settlement_batch_id TEXT        PRIMARY KEY,     -- e.g. 'BATCH-YYYYMMDD-001'
-    batch_status        TEXT        NOT NULL,        -- SETTLED | PENDING | FAILED (batch-level)
+    settlement_batch_id TEXT        PRIMARY KEY,     -- e.g. 'BATCH-20240101' (one batch per settlement date)
+    batch_status        TEXT        NOT NULL,        -- baseline batch is always SETTLED (working health derived later)
     batch_datetime      TIMESTAMPTZ NOT NULL,
-    run_id              BIGINT      NOT NULL REFERENCES meta.pipeline_run(run_id)
+    run_id              BIGINT      NOT NULL REFERENCES meta.pipeline_run(run_id),
+    CONSTRAINT ck_settlement_batch_status CHECK (batch_status = 'SETTLED'),
+    CONSTRAINT ck_settlement_batch_id_format CHECK (settlement_batch_id ~ '^BATCH-[0-9]{8}$')
 );
 
 -- Standardized, IMMUTABLE transactions. Clean snake_case; derived datetime/date; fabricated currency.
@@ -46,7 +48,7 @@ CREATE TABLE IF NOT EXISTS silver.settlement_baseline (
     processing_timestamp   TIMESTAMPTZ   NOT NULL,
     run_id                 BIGINT        NOT NULL REFERENCES meta.pipeline_run(run_id),
     CONSTRAINT ck_stl_baseline_id_format CHECK (settlement_id ~ '^STL-[0-9]{8}$'),
-    CONSTRAINT ck_stl_baseline_status CHECK (settlement_status IN ('SETTLED','PENDING','FAILED'))
+    CONSTRAINT ck_stl_baseline_status CHECK (settlement_status = 'SETTLED')
 );
 
 -- DEFECTED working transactions consumed by DQ/recon. Surrogate PK; business id NON-unique;
