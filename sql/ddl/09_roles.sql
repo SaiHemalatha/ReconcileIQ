@@ -49,3 +49,7 @@ REVOKE SELECT ON meta.anomaly_ground_truth, meta.anomaly_ground_truth_ref
 ALTER DEFAULT PRIVILEGES IN SCHEMA gold  GRANT SELECT ON TABLES TO reconcileiq_readonly, reconcileiq_eval;
 ALTER DEFAULT PRIVILEGES IN SCHEMA dq    GRANT SELECT ON TABLES TO reconcileiq_readonly, reconcileiq_eval;
 ALTER DEFAULT PRIVILEGES IN SCHEMA recon GRANT SELECT ON TABLES TO reconcileiq_readonly, reconcileiq_eval;
+
+-- Phase 9 preflight: least-privilege read access to immutable Silver baselines
+GRANT USAGE ON SCHEMA silver TO reconcileiq_readonly;
+GRANT SELECT ON silver.transaction_baseline, silver.settlement_baseline TO reconcileiq_readonly;
