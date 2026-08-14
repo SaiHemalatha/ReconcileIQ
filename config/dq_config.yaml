@@ -1,0 +1,36 @@
+version: "1.0"
+
+transaction:
+  id_regex: '^TXN-[0-9]{8}$'
+  allowed_types:
+    - CASH_IN
+    - CASH_OUT
+    - DEBIT
+    - PAYMENT
+    - TRANSFER
+  currency: USD
+
+settlement:
+  id_regex: '^STL-[0-9]{8}$'
+  transaction_ref_regex: '^TXN-[0-9]{8}$'
+  allowed_statuses:
+    - SETTLED
+    - PENDING
+    - FAILED
+  currency: USD
+
+early_warning:
+  history_window: 10
+  minimum_history: 3
+  stddev_multiplier: 2.0
+  flagged_severity: High
+
+  metrics:
+    transaction_volume:
+      enabled: true
+    settlement_volume:
+      enabled: true
+    dq_failure_rate:
+      enabled: true
+    recon_exception_rate:
+      enabled: false

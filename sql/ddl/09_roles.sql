@@ -123,3 +123,68 @@ $$;
 REVOKE ALL ON FUNCTION meta.insert_anomaly_ground_truth(bigint, text, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION meta.insert_anomaly_ground_truth(bigint, text, text, text)
 TO reconcileiq_injector;
+
+-- ============================================================================
+-- Phase 10: Data Quality execution role
+-- ============================================================================
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_roles WHERE rolname = 'reconcileiq_dq'
+    ) THEN
+        CREATE ROLE reconcileiq_dq NOLOGIN;
+    END IF;
+END$$;
+
+-- Development owner may SET ROLE to prove least-privilege execution.
+GRANT reconcileiq_dq TO hema;
+
+GRANT USAGE ON SCHEMA silver, dq, meta TO reconcileiq_dq;
+
+-- Production DQ consumes only run-scoped working feeds.
+GRANT SELECT ON
+    silver.transaction_working,
+    silver.settlement_working
+TO reconcileiq_dq;
+
+-- Rule registry + DQ history/results.
+GRANT SELECT ON dq.data_quality_rule TO reconcileiq_dq;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+    dq.data_quality_result,
+    dq.data_quality_exception,
+    dq.early_warning_result
+TO reconcileiq_dq;
+
+-- Run/config lineage and stage-attempt lineage.
+GRANT SELECT ON
+    meta.pipeline_run,
+    meta.config_snapshot
+TO reconcileiq_dq;
+
+GRANT SELECT, INSERT, UPDATE ON
+    meta.pipeline_stage_run
+TO reconcileiq_dq;
+
+-- Identity sequences used by DQ output/stage inserts.
+GRANT USAGE, SELECT ON SEQUENCE
+    dq.data_quality_result_result_id_seq,
+    dq.data_quality_exception_exception_id_seq,
+    dq.early_warning_result_ew_result_id_seq,
+    meta.pipeline_stage_run_stage_run_id_seq
+TO reconcileiq_dq;
+
+-- Hard security boundary: DQ must never see hidden ground truth.
+REVOKE ALL ON
+    meta.anomaly_ground_truth,
+    meta.anomaly_ground_truth_ref
+FROM reconcileiq_dq;
+
+
+-- Phase 10 refinement: pipeline-stage lineage is owned by orchestration,
+-- not directly by the DQ worker capability role.
+REVOKE INSERT, UPDATE ON meta.pipeline_stage_run FROM reconcileiq_dq;
+
+REVOKE USAGE, SELECT ON SEQUENCE
+    meta.pipeline_stage_run_stage_run_id_seq
+FROM reconcileiq_dq;

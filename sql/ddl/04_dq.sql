@@ -67,3 +67,199 @@ CREATE TABLE IF NOT EXISTS dq.early_warning_result (
     CONSTRAINT ck_ew_status CHECK (monitoring_status IN ('OK','FLAGGED','INSUFFICIENT_HISTORY')),
     CONSTRAINT uq_ew_metric_run UNIQUE (run_id, metric)
 );
+
+-- ============================================================================
+-- Phase 10: Initial executable DQ rule registry — config version 1.0
+-- Strict rules use threshold = 0 failure-rate tolerance.
+-- ============================================================================
+
+INSERT INTO dq.data_quality_rule (
+    rule_key,
+    config_version,
+    rule_name,
+    target_dataset,
+    target_column,
+    dimension,
+    severity,
+    threshold,
+    description,
+    is_active
+)
+VALUES
+
+(
+    'txn_id_unique',
+    '1.0',
+    'Transaction ID Uniqueness',
+    'transaction_working',
+    'transaction_id',
+    'uniqueness',
+    'High',
+    0,
+    'Each transaction_id must appear exactly once within the run-scoped transaction working feed.',
+    TRUE
+),
+
+(
+    'settlement_id_unique',
+    '1.0',
+    'Settlement ID Uniqueness',
+    'settlement_working',
+    'settlement_id',
+    'uniqueness',
+    'High',
+    0,
+    'Each settlement_id must appear exactly once within the run-scoped settlement working feed.',
+    TRUE
+),
+
+(
+    'txn_required_fields',
+    '1.0',
+    'Transaction Required Fields',
+    'transaction_working',
+    NULL,
+    'completeness',
+    'Critical',
+    0,
+    'transaction_id, transaction_datetime, transaction_date, txn_type, amount and currency are required.',
+    TRUE
+),
+
+(
+    'settlement_required_fields',
+    '1.0',
+    'Settlement Required Fields',
+    'settlement_working',
+    NULL,
+    'completeness',
+    'Critical',
+    0,
+    'settlement_id, transaction_id, original_amount, settled_amount, settlement_status and settlement_currency are required. Settlement timestamps are status-aware and are not universally required.',
+    TRUE
+),
+
+(
+    'txn_id_format',
+    '1.0',
+    'Transaction ID Format',
+    'transaction_working',
+    'transaction_id',
+    'validity',
+    'High',
+    0,
+    'Non-null transaction_id must match TXN followed by exactly eight numeric digits.',
+    TRUE
+),
+
+(
+    'settlement_id_format',
+    '1.0',
+    'Settlement ID Format',
+    'settlement_working',
+    'settlement_id',
+    'validity',
+    'High',
+    0,
+    'Non-null settlement_id must match STL followed by exactly eight numeric digits.',
+    TRUE
+),
+
+(
+    'txn_domain',
+    '1.0',
+    'Transaction Domain Validity',
+    'transaction_working',
+    NULL,
+    'validity',
+    'High',
+    0,
+    'txn_type must be one of CASH_IN, CASH_OUT, DEBIT, PAYMENT or TRANSFER and currency must be USD.',
+    TRUE
+),
+
+(
+    'settlement_domain',
+    '1.0',
+    'Settlement Domain Validity',
+    'settlement_working',
+    NULL,
+    'validity',
+    'High',
+    0,
+    'settlement_status must be SETTLED, PENDING or FAILED and settlement_currency must be USD.',
+    TRUE
+),
+
+(
+    'txn_amount_domain',
+    '1.0',
+    'Transaction Amount Domain',
+    'transaction_working',
+    'amount',
+    'validity',
+    'Medium',
+    0,
+    'Transaction amount must be non-null and non-negative.',
+    TRUE
+),
+
+(
+    'settlement_amount_domain',
+    '1.0',
+    'Settlement Amount Domain',
+    'settlement_working',
+    NULL,
+    'validity',
+    'Medium',
+    0,
+    'Settlement original_amount and settled_amount must be non-null and non-negative.',
+    TRUE
+),
+
+(
+    'settlement_txn_ref_format',
+    '1.0',
+    'Settlement Transaction Reference Format',
+    'settlement_working',
+    'transaction_id',
+    'validity',
+    'High',
+    0,
+    'Every non-null settlement transaction reference must match TXN followed by exactly eight numeric digits.',
+    TRUE
+),
+
+(
+    'settlement_txn_ref_exists',
+    '1.0',
+    'Settlement Transaction Reference Resolution',
+    'settlement_working',
+    'transaction_id',
+    'referential',
+    'High',
+    0,
+    'Every structurally valid settlement transaction reference must resolve to a transaction in the same run-scoped working feed.',
+    TRUE
+)
+
+ON CONFLICT (rule_key, config_version) DO NOTHING;
+
+
+-- Consumer-facing alert view: OK and INSUFFICIENT_HISTORY remain in the
+-- result history, while only true breaches appear here.
+CREATE OR REPLACE VIEW dq.v_early_warning_alerts AS
+SELECT
+    ew_result_id,
+    run_id,
+    business_date,
+    metric,
+    actual_value,
+    baseline_value,
+    expected_low,
+    expected_high,
+    history_observation_count,
+    severity,
+    detected_at
+FROM dq.early_warning_result
+WHERE monitoring_status = 'FLAGGED';
