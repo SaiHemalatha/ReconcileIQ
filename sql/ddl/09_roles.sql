@@ -53,3 +53,73 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA recon GRANT SELECT ON TABLES TO reconcileiq_r
 -- Phase 9 preflight: least-privilege read access to immutable Silver baselines
 GRANT USAGE ON SCHEMA silver TO reconcileiq_readonly;
 GRANT SELECT ON silver.transaction_baseline, silver.settlement_baseline TO reconcileiq_readonly;
+
+
+-- Phase 9 Piece 3: least-privilege injector additions for sql/ddl/09_roles.sql
+-- Preserve the locked rule: reconcileiq_injector may WRITE GT but may NOT SELECT GT.
+
+-- Working feeds: read/apply defects + atomic same-run cleanup.
+GRANT SELECT, INSERT, DELETE ON silver.transaction_working TO reconcileiq_injector;
+GRANT SELECT, INSERT, UPDATE, DELETE ON silver.settlement_working TO reconcileiq_injector;
+
+-- Ground truth remains write-only to injector.
+GRANT INSERT ON meta.anomaly_ground_truth, meta.anomaly_ground_truth_ref TO reconcileiq_injector;
+REVOKE SELECT ON meta.anomaly_ground_truth, meta.anomaly_ground_truth_ref FROM reconcileiq_injector;
+REVOKE DELETE ON meta.anomaly_ground_truth, meta.anomaly_ground_truth_ref FROM reconcileiq_injector;
+
+-- Identity sequences required by INSERT ... RETURNING on generated bigint identities.
+GRANT USAGE, SELECT ON SEQUENCE silver.transaction_working_txn_row_id_seq TO reconcileiq_injector;
+GRANT USAGE, SELECT ON SEQUENCE silver.settlement_working_stl_row_id_seq TO reconcileiq_injector;
+GRANT USAGE, SELECT ON SEQUENCE meta.anomaly_ground_truth_ground_truth_id_seq TO reconcileiq_injector;
+GRANT USAGE, SELECT ON SEQUENCE meta.anomaly_ground_truth_ref_ref_id_seq TO reconcileiq_injector;
+
+-- Narrow same-run GT cleanup without exposing GT rows to the injector role.
+CREATE OR REPLACE FUNCTION meta.cleanup_anomaly_ground_truth_run(p_run_id bigint)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, meta
+AS $$
+BEGIN
+    DELETE FROM meta.anomaly_ground_truth_ref r
+    USING meta.anomaly_ground_truth g
+    WHERE r.ground_truth_id = g.ground_truth_id
+      AND g.run_id = p_run_id;
+
+    DELETE FROM meta.anomaly_ground_truth g
+    WHERE g.run_id = p_run_id;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION meta.cleanup_anomaly_ground_truth_run(bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION meta.cleanup_anomaly_ground_truth_run(bigint) TO reconcileiq_injector;
+
+-- Phase 9 Piece 3: narrow GT insert helper.
+-- Returns generated ground_truth_id without granting injector SELECT on GT.
+CREATE OR REPLACE FUNCTION meta.insert_anomaly_ground_truth(
+    p_run_id bigint,
+    p_anomaly_type text,
+    p_injection_action text,
+    p_business_case_id text
+)
+RETURNS bigint
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, meta
+AS $$
+DECLARE
+    v_ground_truth_id bigint;
+BEGIN
+    INSERT INTO meta.anomaly_ground_truth
+        (run_id, anomaly_type, injection_action, business_case_id, injected_at)
+    VALUES
+        (p_run_id, p_anomaly_type, p_injection_action, p_business_case_id, now())
+    RETURNING ground_truth_id INTO v_ground_truth_id;
+
+    RETURN v_ground_truth_id;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION meta.insert_anomaly_ground_truth(bigint, text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION meta.insert_anomaly_ground_truth(bigint, text, text, text)
+TO reconcileiq_injector;
