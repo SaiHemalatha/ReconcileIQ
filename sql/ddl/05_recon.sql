@@ -66,3 +66,60 @@ CREATE TABLE IF NOT EXISTS recon.reconciliation_exception_participant (
     participant_id     BIGINT NOT NULL REFERENCES recon.reconciliation_participant(participant_id),
     CONSTRAINT pk_recon_exc_part PRIMARY KEY (recon_exception_id, participant_id)
 );
+
+-- ================================================================
+-- Phase 11: executable reconciliation taxonomy
+-- Exact case statuses: MATCHED + nine controlled exception classes.
+-- ================================================================
+
+ALTER TABLE recon.reconciliation_result
+    DROP CONSTRAINT IF EXISTS ck_recon_primary_status;
+
+ALTER TABLE recon.reconciliation_result
+    ADD CONSTRAINT ck_recon_primary_status CHECK (
+        primary_status IN (
+            'MATCHED',
+            'DUPLICATE_TRANSACTION',
+            'DUPLICATE_SETTLEMENT',
+            'AMOUNT_MISMATCH',
+            'LATE_SETTLEMENT',
+            'SETTLEMENT_FAILED',
+            'PENDING_BEYOND_SLA',
+            'MISSING_SETTLEMENT',
+            'INVALID_REFERENCE',
+            'ORPHAN_SETTLEMENT'
+        )
+    );
+
+ALTER TABLE recon.reconciliation_exception
+    DROP CONSTRAINT IF EXISTS ck_recon_exc_type;
+
+ALTER TABLE recon.reconciliation_exception
+    ADD CONSTRAINT ck_recon_exc_type CHECK (
+        exception_type IN (
+            'DUPLICATE_TRANSACTION',
+            'DUPLICATE_SETTLEMENT',
+            'AMOUNT_MISMATCH',
+            'LATE_SETTLEMENT',
+            'SETTLEMENT_FAILED',
+            'PENDING_BEYOND_SLA',
+            'MISSING_SETTLEMENT',
+            'INVALID_REFERENCE',
+            'ORPHAN_SETTLEMENT'
+        )
+    );
+
+CREATE INDEX IF NOT EXISTS ix_recon_result_run_status
+    ON recon.reconciliation_result(run_id, primary_status);
+
+CREATE INDEX IF NOT EXISTS ix_recon_result_run_txn
+    ON recon.reconciliation_result(run_id, transaction_id);
+
+CREATE INDEX IF NOT EXISTS ix_recon_participant_case
+    ON recon.reconciliation_participant(reconciliation_id);
+
+CREATE INDEX IF NOT EXISTS ix_recon_exception_run_type
+    ON recon.reconciliation_exception(run_id, exception_type);
+
+CREATE INDEX IF NOT EXISTS ix_recon_exception_case
+    ON recon.reconciliation_exception(reconciliation_id);

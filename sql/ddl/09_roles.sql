@@ -188,3 +188,78 @@ REVOKE INSERT, UPDATE ON meta.pipeline_stage_run FROM reconcileiq_dq;
 REVOKE USAGE, SELECT ON SEQUENCE
     meta.pipeline_stage_run_stage_run_id_seq
 FROM reconcileiq_dq;
+
+-- ================================================================
+-- Phase 11: Reconciliation execution role
+-- Reads only run-scoped Silver working feeds and writes recon outputs.
+-- Hidden ground truth and immutable Silver baselines remain inaccessible.
+-- Pipeline stage-attempt lineage is owned by the outer orchestrator.
+-- ================================================================
+
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1
+        FROM pg_roles
+        WHERE rolname = 'reconcileiq_recon'
+    ) THEN
+        CREATE ROLE reconcileiq_recon NOLOGIN;
+    END IF;
+END
+$$;
+
+-- Development owner may SET ROLE to prove least-privilege execution.
+GRANT reconcileiq_recon TO hema;
+
+GRANT USAGE ON SCHEMA silver, recon, meta
+TO reconcileiq_recon;
+
+-- Production reconciliation consumes only defected run-scoped feeds.
+GRANT SELECT ON
+    silver.transaction_working,
+    silver.settlement_working
+TO reconcileiq_recon;
+
+-- Run/config lineage required to validate the correct config version.
+GRANT SELECT ON
+    meta.pipeline_run,
+    meta.config_snapshot
+TO reconcileiq_recon;
+
+-- Reconciliation output ownership.
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+    recon.reconciliation_run,
+    recon.reconciliation_result,
+    recon.reconciliation_participant,
+    recon.reconciliation_exception,
+    recon.reconciliation_exception_participant
+TO reconcileiq_recon;
+
+-- Identity sequences used by reconciliation output inserts.
+GRANT USAGE, SELECT ON SEQUENCE
+    recon.reconciliation_run_reconciliation_run_id_seq,
+    recon.reconciliation_result_reconciliation_id_seq,
+    recon.reconciliation_participant_participant_id_seq,
+    recon.reconciliation_exception_recon_exception_id_seq
+TO reconcileiq_recon;
+
+-- Stage-attempt lineage stays with the existing outer orchestrator.
+REVOKE INSERT, UPDATE, DELETE
+ON meta.pipeline_stage_run
+FROM reconcileiq_recon;
+
+-- Hard security boundary: production reconciliation must never read GT.
+REVOKE ALL ON
+    meta.anomaly_ground_truth,
+    meta.anomaly_ground_truth_ref
+FROM reconcileiq_recon;
+
+-- Immutable baseline is deliberately outside the recon execution contract.
+REVOKE ALL ON
+    silver.transaction_baseline,
+    silver.settlement_baseline
+FROM reconcileiq_recon;
+
+-- Phase 11 reconciliation uses transaction-local TEMP work tables for
+-- set-based case construction. No persistent object creation is permitted.
+GRANT TEMPORARY ON DATABASE reconcileiq TO reconcileiq_recon;
