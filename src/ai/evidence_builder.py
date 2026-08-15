@@ -96,6 +96,33 @@ def _insert_bundles(cur, rows):
     return after_total
 
 
+def _reconciliation_business_key(
+    primary_status,
+    transaction_id,
+    settlement_id,
+):
+    identity = {
+        "primary_status": primary_status,
+        "transaction_id": transaction_id,
+        "settlement_id": settlement_id,
+    }
+    return hashlib.sha256(
+        _canonical_json(identity).encode("utf-8")
+    ).hexdigest()
+
+
+def _stable_evidence_list(items, excluded_keys):
+    stable = [
+        {
+            key: value
+            for key, value in item.items()
+            if key not in excluded_keys
+        }
+        for item in items
+    ]
+    return sorted(stable, key=_canonical_json)
+
+
 def _run_summary_bundle(cur, run_id, business_date):
     status_rows = _fetch_dicts(
         cur,
@@ -177,7 +204,15 @@ def _run_summary_bundle(cur, run_id, business_date):
             "run_id": run_id,
             "business_date": business_date,
         },
-        "pipeline": pipeline[0] if pipeline else None,
+        "pipeline": (
+            {
+                key: value
+                for key, value in pipeline[0].items()
+                if key != "duration_seconds"
+            }
+            if pipeline
+            else None
+        ),
         "reconciliation_statuses": status_rows,
         "dq_results": dq_rows,
         "early_warning": warning_rows,
@@ -351,7 +386,11 @@ def _reconciliation_case_bundles(cur, run_id, business_date):
 
     for case in cases:
         reconciliation_id = case["reconciliation_id"]
-
+        business_key = _reconciliation_business_key(
+            case["primary_status"],
+            case["transaction_id"],
+            case["settlement_id"],
+        )
         payload = {
             "schema_version": SCHEMA_VERSION,
             "trust_boundary": "production_evidence_only",
@@ -359,17 +398,23 @@ def _reconciliation_case_bundles(cur, run_id, business_date):
                 "type": "reconciliation_exception_case",
                 "run_id": run_id,
                 "business_date": business_date,
-                "reconciliation_id": reconciliation_id,
+                "business_key": business_key,
             },
             "case": {
                 "transaction_id": case["transaction_id"],
                 "settlement_id": case["settlement_id"],
                 "primary_status": case["primary_status"],
                 "value_at_risk": case["value_at_risk"],
-                "evaluated_at": case["evaluated_at"],
+
             },
-            "exceptions": exceptions_by_case.get(reconciliation_id, []),
-            "participants": participants_by_case.get(reconciliation_id, []),
+            "exceptions": _stable_evidence_list(
+                exceptions_by_case.get(reconciliation_id, []),
+                {"recon_exception_id", "detected_at"},
+            ),
+            "participants": _stable_evidence_list(
+                participants_by_case.get(reconciliation_id, []),
+                {"participant_id"},
+            ),
         }
 
         bundles.append(
@@ -379,7 +424,7 @@ def _reconciliation_case_bundles(cur, run_id, business_date):
                 business_date,
                 (
                     "reconciliation_exception_case:"
-                    f"run_id={run_id}:reconciliation_id={reconciliation_id}"
+                    f"run_id={run_id}:business_key={business_key}"
                 ),
                 Json(payload, dumps=lambda obj: _canonical_json(obj)),
             )

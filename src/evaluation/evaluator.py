@@ -143,13 +143,20 @@ def _load_evidence_case_ids(cur, run_id):
     cur.execute(
         """
         SELECT DISTINCT
-            (payload #>> '{scope,reconciliation_id}')::bigint
-                AS reconciliation_id
-        FROM ai.evidence_bundle
-        WHERE run_id = %s
-          AND payload #>> '{scope,type}'
+            rr.reconciliation_id
+        FROM ai.evidence_bundle eb
+        JOIN recon.reconciliation_result rr
+          ON rr.run_id = eb.run_id
+         AND rr.primary_status =
+             eb.payload #>> '{case,primary_status}'
+         AND rr.transaction_id IS NOT DISTINCT FROM
+             (eb.payload #>> '{case,transaction_id}')
+         AND rr.settlement_id IS NOT DISTINCT FROM
+             (eb.payload #>> '{case,settlement_id}')
+        WHERE eb.run_id = %s
+          AND eb.payload #>> '{scope,type}'
               = 'reconciliation_exception_case'
-          AND payload #>> '{scope,reconciliation_id}' IS NOT NULL
+        ORDER BY rr.reconciliation_id
         """,
         (run_id,),
     )

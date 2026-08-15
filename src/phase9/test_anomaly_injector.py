@@ -1016,3 +1016,37 @@ def run_tests(dbname: str = "reconcileiq", user: str = "hema") -> int:
 if __name__ == "__main__":
     import sys
     sys.exit(run_tests())
+
+# PHASE18_PYTEST_WRAPPERS
+# TestSuite is also a standalone Phase 9 runner with a required constructor.
+# Prevent pytest from trying to instantiate it directly; expose its six
+# existing acceptance checks through normal pytest-compatible wrappers.
+TestSuite.__test__ = False
+
+
+def _phase9_suite():
+    return TestSuite("reconcileiq", "hema")
+
+
+def test_phase9_planner_determinism_same_seed():
+    _phase9_suite().test_planner_determinism_same_seed()
+
+
+def test_phase9_planner_seed_variance():
+    _phase9_suite().test_planner_seed_variance()
+
+
+def test_phase9_scenario_a_injection_acceptance():
+    _phase9_suite().test_scenario_a_acceptance()
+
+
+def test_phase9_forced_rollback():
+    _phase9_suite().test_forced_rollback()
+
+
+def test_phase9_same_run_retry_semantic():
+    _phase9_suite().test_same_run_retry_semantic()
+
+
+def test_phase9_baseline_immutability_checksum():
+    _phase9_suite().test_baseline_immutability_checksum()
