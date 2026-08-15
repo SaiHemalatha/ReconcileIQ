@@ -75,7 +75,7 @@ def test_phase19_readme_contract():
 
     assert "```mermaid" in text
     assert "config/scenario_a.yaml" not in text
-    assert "/Users/hema/" not in text
+    assert "/Users/" not in text
     assert "OPENAI_API_KEY=" not in text
 
 
