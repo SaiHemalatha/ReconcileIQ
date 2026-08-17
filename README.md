@@ -19,7 +19,7 @@ The project emphasizes production-minded engineering: **determinism, lineage, id
 - **0 false positives**, **0 false negatives**
 - **100% AI evidence coverage**
 - Phase 18 production-readiness regression: **15 passed**
-- Complete repository collection: **22 tests**
+- Complete repository collection: **25 tests**
 
 ## Business Problem
 
